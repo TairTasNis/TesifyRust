@@ -1,0 +1,34 @@
+name: Publish to Ilve Studio
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ilve-publish
+  cancel-in-progress: true
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup update stable
+      - run: npm ci
+        working-directory: Frontend
+      - run: npm run build
+        working-directory: Frontend
+      - run: cargo build --locked --release --features tauri/custom-protocol --bin tesify
+        working-directory: Backend
+      - name: Publish protected Windows build
+        env:
+          ILVE_PUBLISH: ${{ secrets.ILVE_PUBLISH }}
+          VERSION: ${{ github.event.release.tag_name || github.sha }}
+        run: node .github/ilve-publish.mjs tesify "$env:VERSION" Backend/target/release/tesify.exe Backend/tools/yt-dlp.exe
+

@@ -1,3 +1,4 @@
+mod ilve;
 pub mod pages;
 pub mod preview;
 pub mod shared;
@@ -14,6 +15,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ilve::authorize("tesify");
     let builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(shared::playback::android::init());
@@ -82,6 +84,8 @@ pub fn run() {
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            ilve::ilve_update,
+            ilve::ilve_show,
             pages::about::commands::get_app_info,
             pages::downloads::commands::list_downloads,
             pages::downloads::commands::get_download_progress,
