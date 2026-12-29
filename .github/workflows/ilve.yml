@@ -95,6 +95,10 @@ jobs:
           set -euo pipefail
           git -C relay-target push --dry-run origin HEAD:refs/heads/ilve-access-check
           echo "GIT_SSH_COMMAND=$(git -C relay-target config --local core.sshCommand)" >> "$GITHUB_ENV"
+      - name: Check for newer attachments before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node automation/.github/ilve-sync.mjs recheck
       - name: Mirror packages and update the catalog
         working-directory: source
         env:

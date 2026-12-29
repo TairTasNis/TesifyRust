@@ -176,6 +176,7 @@ async function main(mode) {
     env.EXPECTED,
     "Release changed while publishing. Retry on the next check.",
   );
+  if (mode === "recheck") return;
   if (mode === "record") {
     await api("statuses/" + commit, {
       state: "success",
