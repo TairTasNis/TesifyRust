@@ -1,0 +1,42 @@
+name: Publish installer packages
+on:
+  push:
+    branches: ['ilve-import-*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the packages and publish the release on the empty main branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(jq -er .tag meta.json)
+          title=$(jq -er .title meta.json)
+          [[ $tag =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]
+          mkdir packages
+          while read -r name; do
+            [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ]]
+            cat "payload/$name."*.part > "packages/$name"
+          done < <(jq -r '.assets[].name' meta.json)
+          jq -r '.assets[] | "\(.sha)  packages/\(.name)"' meta.json | sha256sum -c -
+          args=()
+          if jq -e '.prerelease' meta.json >/dev/null; then args+=(--prerelease); fi
+          if jq -e '.locked' meta.json >/dev/null; then
+            note="Для установки откройте приложение в Ilve Studio. Пакеты .locked зашифрованы."
+          else
+            note="Установочные файлы для открытой версии."
+          fi
+          gh release create "$tag" packages/* --target main --title "$title" --notes "$note" "${args[@]}"
+      - name: Remove this temporary transfer branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"

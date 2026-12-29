@@ -15,6 +15,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(windows, ilve_locked))]
     ilve::authorize("tesify");
     let builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
     #[cfg(target_os = "android")]
