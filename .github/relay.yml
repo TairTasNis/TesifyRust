@@ -34,7 +34,43 @@ jobs:
           else
             note="Установочные файлы для открытой версии."
           fi
-          gh release create "$tag" packages/* --target main --title "$title" --notes "$note" "${args[@]}"
+          if ! gh release view "$tag" --json id >/dev/null 2>&1; then
+            gh release create "$tag" packages/* --target main --title "$title" --notes "$note" "${args[@]}"
+            exit 0
+          fi
+          # Upload and verify every replacement before changing a working download.
+          api="repos/$GITHUB_REPOSITORY/releases"
+          mkdir incoming
+          for file in packages/*; do
+            cp "$file" "incoming/pending-$GITHUB_RUN_ID-${file##*/}"
+          done
+          gh release upload "$tag" incoming/*
+          gh api "$api/tags/$tag" > release.json
+          id_for() { jq -r --arg n "$1" '.assets[] | select(.name==$n) | .id' release.json; }
+          rename_asset() { gh api -X PATCH "$api/assets/$1" -f name="$2" --silent; }
+          for file in packages/*; do
+            name=${file##*/}
+            pending="pending-$GITHUB_RUN_ID-$name"
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg n "$pending" --arg d "sha256:$digest" '.assets[] | select(.name==$n and .digest==$d)' release.json >/dev/null
+          done
+          for file in packages/*; do
+            name=${file##*/}
+            old=$(id_for "$name")
+            new=$(id_for "pending-$GITHUB_RUN_ID-$name")
+            if [[ -n $old ]]; then rename_asset "$old" "previous-$GITHUB_RUN_ID-$name"; fi
+            if ! rename_asset "$new" "$name"; then
+              if [[ -n $old ]]; then rename_asset "$old" "$name"; fi
+              exit 1
+            fi
+          done
+          gh release edit "$tag" --title "$title" --notes "$note" --prerelease="$(jq -r .prerelease meta.json)"
+          # Delete superseded packages only, preserving unrelated attachments.
+          while read -r id name; do
+            if [[ $name =~ ^(previous-[0-9]+-|pending-[0-9]+-)?((Tesify|LyricsViewer)-(Windows-x64\.exe|Android\.apk)|yt-dlp\.exe)(\.locked)?$ && ! -e packages/$name ]]; then
+              gh api -X DELETE "$api/assets/$id" --silent
+            fi
+          done < <(gh api "$api/tags/$tag" --jq '.assets[] | [.id,.name] | @tsv')
       - name: Remove this temporary transfer branch
         if: always()
         env:

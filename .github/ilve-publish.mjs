@@ -124,7 +124,12 @@ async function checkAsset(asset) {
     }
     if (!r.ok) throw Error("Release download " + r.status);
     const b = Buffer.from(await r.arrayBuffer());
-    assert.equal(sha(b), asset.sha, "Public asset digest mismatch");
+    if (sha(b) !== asset.sha) {
+      // The previous revision remains downloadable while the relay stages new files.
+      console.log("Waiting for updated package", asset.name);
+      await wait(10000);
+      continue;
+    }
     if (locked) {
       const cipher = createDecipheriv(
         "aes-256-gcm",

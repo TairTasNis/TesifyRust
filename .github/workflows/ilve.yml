@@ -1,78 +1,115 @@
 name: Publish to Ilve Studio
 on:
   release:
-    types: [published]
+    types: [published, edited]
+  schedule:
+    - cron: '37 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
+  statuses: read
 concurrency:
   group: ilve-publish
   cancel-in-progress: false
 jobs:
-  publish:
-    runs-on: windows-latest
-    timeout-minutes: 70
+  check:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      source: ${{ steps.plan.outputs.source }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ilve-sync.mjs check
+
+  publish:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      EXPECTED: ${{ needs.check.outputs.fingerprint }}
+      PRODUCT: ${{ github.event.repository.name == 'TesifyRust' && 'tesify' || 'lyrics' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github
+          path: automation
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: TairTasNis/Tesify-Releases
+          ref: ${{ needs.check.outputs.source }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check attached Windows and Android binaries
+        id: files
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../automation/.github/ilve-sync.mjs prepare
+      - name: Build from the pinned source if no Windows app is attached
+        if: steps.files.outputs.build == 'true'
+        working-directory: source
+        shell: pwsh
+        env:
+          EXE: ${{ steps.files.outputs.exe }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $front, $back, $bin = if ($env:PRODUCT -eq 'tesify') { 'Frontend','Backend','tesify' } else { '.','src-tauri','lyrics-viewer' }
+          rustup update stable
+          Push-Location $front
+          npm ci
+          npm run build
+          Pop-Location
+          Push-Location $back
+          cargo build --locked --release --features tauri/custom-protocol --bin $bin
+          Copy-Item -LiteralPath "target/release/$bin.exe" -Destination $env:EXE
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PRODUCT == 'tesify' && 'TairTasNis/Tesify-Releases' || 'TairTasNis/LyricsViewer-Releases' }}
           ref: main
           ssh-key: ${{ secrets.ILVE_RELEASE_SSH }}
-          path: .relay-target
+          path: relay-target
       - name: Check the target repository
         shell: bash
         run: |
           set -euo pipefail
-          git -C .relay-target push --dry-run origin HEAD:refs/heads/ilve-access-check
-          echo "GIT_SSH_COMMAND=$(git -C .relay-target config --local core.sshCommand)" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
-        if: github.event_name == 'release'
-        with:
-          node-version: 24
-      - run: rustup update stable
-        if: github.event_name == 'release'
-      - run: npm ci
-        if: github.event_name == 'release'
-        working-directory: Frontend
-      - run: npm run build
-        if: github.event_name == 'release'
-        working-directory: Frontend
-      - run: cargo build --locked --release --features tauri/custom-protocol --bin tesify
-        if: github.event_name == 'release'
-        working-directory: Backend
-      - name: Find the Android installer attached to this private release
-        if: github.event_name == 'release'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $release = gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --json assets | ConvertFrom-Json
-          if ($LASTEXITCODE) { throw 'Cannot list release assets' }
-          $apks = @($release.assets | Where-Object { $_.name -match '\.apk$' })
-          if ($apks.Count -gt 1) { $apks = @($apks | Where-Object { $_.name -match 'universal|android\.apk$' }); if ($apks.Count -ne 1) {throw 'Attach one universal APK'} }
-          if ($apks.Count -eq 1) {
-            $path = Join-Path $env:RUNNER_TEMP 'installer.apk'
-            gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --pattern $apks[0].name --output "$path"
-            if ($LASTEXITCODE) { throw 'APK download failed' }
-            "APK_PATH=$path" >> $env:GITHUB_ENV
-          } else { 'APK_PATH=-' >> $env:GITHUB_ENV }
+          git -C relay-target push --dry-run origin HEAD:refs/heads/ilve-access-check
+          echo "GIT_SSH_COMMAND=$(git -C relay-target config --local core.sshCommand)" >> "$GITHUB_ENV"
       - name: Mirror packages and update the catalog
-        if: github.event_name == 'release'
+        working-directory: source
         env:
           ILVE_PUBLISH: ${{ secrets.ILVE_PUBLISH }}
-          TAG: ${{ github.event.release.tag_name }}
-          ILVE_TITLE: ${{ github.event.release.name }}
-          ILVE_PRERELEASE: ${{ github.event.release.prerelease }}
+          TAG: ${{ steps.files.outputs.tag }}
+          ILVE_TITLE: ${{ steps.files.outputs.title }}
+          ILVE_PRERELEASE: ${{ steps.files.outputs.prerelease }}
+          ILVE_ALLOW_OPEN: ${{ steps.files.outputs.locked == 'false' && 'yes' || 'no' }}
+          EXE: ${{ steps.files.outputs.exe }}
+          APK: ${{ steps.files.outputs.apk }}
         shell: pwsh
         run: |
-          if (!(Test-Path -LiteralPath 'locked/locked')) {
-            if (git ls-files -- locked/locked) { throw 'Tracked marker missing from working directory' }
-            Write-Warning 'The lock marker was removed from source. This release will be public and unencrypted.'
-            $env:ILVE_ALLOW_OPEN = 'yes'
-          }
-          node .github/ilve-publish.mjs tesify "$env:TAG" Backend/target/release/tesify.exe Backend/tools/yt-dlp.exe "$env:APK_PATH"
+          $helper = if ($env:PRODUCT -eq 'tesify') { 'Backend/tools/yt-dlp.exe' } else { '-' }
+          node ../automation/.github/ilve-publish.mjs $env:PRODUCT $env:TAG $env:EXE $helper $env:APK
+      - name: Remember the revision only after verified publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node automation/.github/ilve-sync.mjs record
