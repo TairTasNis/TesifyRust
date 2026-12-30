@@ -92,14 +92,16 @@ async function snapshot() {
   const plan = inspect(release, commit);
   const legacy = tesify && commit === legacyTesify;
   const source = legacy ? gatedTesify : commit;
-  // Older tags predate the license gate. Never interpret those as a request for open distribution.
+  // Only accept legacy integrated tags or releases using the current publishing workflow.
   const tree = await api("git/trees/" + source + "?recursive=1");
   assert(
     !tree.truncated &&
       tree.tree.some(
-        (f) => f.path === (tesify ? "Backend" : "src-tauri") + "/src/ilve.rs",
+        (f) =>
+          f.path === ".github/ilve-sync.mjs" ||
+          f.path === (tesify ? "Backend" : "src-tauri") + "/src/ilve.rs",
       ),
-    "Tag has no Ilve integration",
+    "Tag predates release automation",
   );
   const locked = tree.tree.some((f) => f.path === "locked/locked");
   assert(!legacy || locked);
@@ -149,6 +151,11 @@ export function windowsBinary(asset, bytes, locked, isTesify, sevenZip = "7z") {
         bytes.includes("currentDocument.exists=true") &&
         bytes.includes("ILVE_SHOW"),
       "Missing Ilve launch checks. Attach a protected build.",
+    );
+  else
+    assert(
+      !bytes.includes("/documents/tickets/"),
+      "Attach a standalone build without the old license check.",
     );
   return bytes;
 }
